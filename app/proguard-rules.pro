@@ -1,0 +1,3 @@
+-keepattributes *Annotation*
+-keep class com.pulse.news.domain.model.** { *; }
+-keep class com.pulse.news.data.gateway.model.** { *; }
