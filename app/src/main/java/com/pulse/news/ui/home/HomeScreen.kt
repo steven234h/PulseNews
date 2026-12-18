@@ -1,14 +1,13 @@
 package com.pulse.news.ui.home
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +28,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -122,7 +120,7 @@ fun HomeScreen(
 
     LaunchedEffect(uiState.refreshBannerMessage) {
         if (uiState.refreshBannerMessage != null) {
-            delay(3_200L)
+            delay(2_200L)
             onDismissBanner()
         }
     }
@@ -227,6 +225,31 @@ fun HomeScreen(
             selectedDomain = uiState.selectedDomain,
             onSelectDomain = onSelectDomain
         )
+
+        // Inline collapsible refresh tip strip — pushes list smoothly instead of overlapping cards
+        androidx.compose.animation.AnimatedVisibility(
+            visible = uiState.refreshBannerMessage != null,
+            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(PulseRed.copy(alpha = 0.11f))
+                    .clickable { onDismissBanner() }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = uiState.refreshBannerMessage.orEmpty(),
+                    color = PulseRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             ElasticRefreshBox(
@@ -371,43 +394,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-
-            // Recommendation-style floating refresh banner
-            androidx.compose.animation.AnimatedVisibility(
-                visible = uiState.refreshBannerMessage != null,
-                enter = slideInVertically { -it } + fadeIn(),
-                exit = slideOutVertically { -it } + fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-            ) {
-                Surface(
-                    color = PulseRed.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(20.dp),
-                    shadowElevation = 4.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = uiState.refreshBannerMessage.orEmpty(),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "关闭提示",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onDismissBanner() }
-                        )
                     }
                 }
             }

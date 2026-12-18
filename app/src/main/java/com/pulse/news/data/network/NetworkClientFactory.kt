@@ -1,6 +1,7 @@
 package com.pulse.news.data.network
 
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -45,29 +46,38 @@ object NetworkClientFactory {
     }
 
     /**
-     * Dedicated OkHttpClient for Coil 3 & Media3 ExoPlayer with anti-hotlink Referer & User-Agent headers.
+     * Dedicated OkHttpClient for Coil 3 & Media3 ExoPlayer with tuned parallelism,
+     * selective anti-hotlink headers, and fast failure for dead CDNs.
      */
     fun createMediaOkHttpClient(): OkHttpClient {
-        val antiHotlinkInterceptor = Interceptor { chain ->
+        val headerInterceptor = Interceptor { chain ->
             val original = chain.request()
-            val referer = "${original.url.scheme}://${original.url.host}/"
-            val request = original.newBuilder()
+            val host = original.url.host.lowercase()
+            val builder = original.newBuilder()
                 .header("User-Agent", DESKTOP_CHROME_USER_AGENT)
-                .apply {
-                    if (original.header("Referer") == null) {
-                        header("Referer", referer)
-                    }
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            if (original.header("Referer") == null) {
+                when {
+                    host.contains("sinaimg.cn") -> builder.header("Referer", "https://weibo.com/")
+                    host.contains("alicdn.com") -> builder.header("Referer", "https://qwenlm.github.io/")
                 }
-                .build()
-            chain.proceed(request)
+            }
+            chain.proceed(builder.build())
+        }
+
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
         }
 
         return OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .dispatcher(dispatcher)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .addInterceptor(antiHotlinkInterceptor)
+            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .addInterceptor(headerInterceptor)
             .build()
     }
 }

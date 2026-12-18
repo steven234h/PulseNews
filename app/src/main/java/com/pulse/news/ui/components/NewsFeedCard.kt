@@ -26,7 +26,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,100 +78,111 @@ fun NewsFeedCard(
         ) {
             when (val media = article.media) {
                 NewsMedia.TextOnly -> {
-                    HeadlineText(
+                    TextOnlyCardBody(
                         article = article,
                         sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = animatedVisibilityScope,
-                        maxLines = 2
+                        onToggleFavorite = onToggleFavorite
                     )
-                    if (article.summary.isNotBlank() && article.summary != article.title) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = article.summary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
                 }
 
                 is NewsMedia.SingleImage -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            HeadlineText(
-                                article = article,
-                                sharedTransitionScope = sharedTransitionScope,
-                                animatedVisibilityScope = animatedVisibilityScope,
-                                maxLines = 3
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
-                        }
+                    var singleImageFailed by remember(article.id, media.imageUrl) { mutableStateOf(false) }
+                    if (singleImageFailed) {
+                        TextOnlyCardBody(
+                            article = article,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                HeadlineText(
+                                    article = article,
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    maxLines = 3
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
+                            }
 
-                        with(sharedTransitionScope) {
-                            FeedNetworkImage(
-                                imageUrl = media.imageUrl,
-                                contentDescription = article.title,
-                                modifier = Modifier
-                                    .size(width = 116.dp, height = 82.dp)
-                                    .sharedElement(
-                                        state = rememberSharedContentState(key = "cover_${article.id}"),
-                                        animatedVisibilityScope = animatedVisibilityScope
-                                    )
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onImagePreview(listOf(media.imageUrl), 0) }
-                            )
+                            with(sharedTransitionScope) {
+                                FeedNetworkImage(
+                                    imageUrl = media.imageUrl,
+                                    contentDescription = article.title,
+                                    onAllFailed = { singleImageFailed = true },
+                                    modifier = Modifier
+                                        .size(width = 116.dp, height = 82.dp)
+                                        .sharedElement(
+                                            state = rememberSharedContentState(key = "cover_${article.id}"),
+                                            animatedVisibilityScope = animatedVisibilityScope
+                                        )
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onImagePreview(listOf(media.imageUrl), 0) }
+                                )
+                            }
                         }
                     }
                 }
 
                 is NewsMedia.ThreeImages -> {
-                    HeadlineText(
-                        article = article,
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        maxLines = 2
-                    )
-                    OriginalTitleHint(article)
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        media.imageUrls.forEachIndexed { idx, imgUrl ->
-                            val baseModifier = Modifier
-                                .weight(1f)
-                                .height(84.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onImagePreview(media.imageUrls, idx) }
+                    var failedUrls by remember(article.id) { mutableStateOf(emptySet<String>()) }
+                    val visibleUrls = media.imageUrls.filter { it !in failedUrls }
+                    if (visibleUrls.isEmpty()) {
+                        TextOnlyCardBody(
+                            article = article,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            onToggleFavorite = onToggleFavorite
+                        )
+                    } else {
+                        HeadlineText(
+                            article = article,
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            maxLines = 2
+                        )
+                        OriginalTitleHint(article)
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            visibleUrls.forEachIndexed { idx, imgUrl ->
+                                val baseModifier = Modifier
+                                    .weight(1f)
+                                    .height(84.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onImagePreview(visibleUrls, idx) }
 
-                            val finalModifier = if (idx == 0) {
-                                with(sharedTransitionScope) {
-                                    baseModifier.sharedElement(
-                                        state = rememberSharedContentState(key = "cover_${article.id}"),
-                                        animatedVisibilityScope = animatedVisibilityScope
-                                    )
+                                val finalModifier = if (idx == 0) {
+                                    with(sharedTransitionScope) {
+                                        baseModifier.sharedElement(
+                                            state = rememberSharedContentState(key = "cover_${article.id}"),
+                                            animatedVisibilityScope = animatedVisibilityScope
+                                        )
+                                    }
+                                } else {
+                                    baseModifier
                                 }
-                            } else {
-                                baseModifier
-                            }
 
-                            FeedNetworkImage(
-                                imageUrl = imgUrl,
-                                contentDescription = "${article.title} 图${idx + 1}",
-                                modifier = finalModifier
-                            )
+                                FeedNetworkImage(
+                                    imageUrl = imgUrl,
+                                    contentDescription = "${article.title} 图${idx + 1}",
+                                    onAllFailed = { failedUrls = failedUrls + imgUrl },
+                                    modifier = finalModifier
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
                 }
 
                 is NewsMedia.Video -> {
@@ -355,25 +368,75 @@ private fun OriginalTitleHint(article: NewsArticle) {
 }
 
 @Composable
+private fun TextOnlyCardBody(
+    article: NewsArticle,
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
+    onToggleFavorite: (NewsArticle) -> Unit
+) {
+    HeadlineText(
+        article = article,
+        sharedTransitionScope = sharedTransitionScope,
+        animatedVisibilityScope = animatedVisibilityScope,
+        maxLines = 2
+    )
+    if (article.summary.isNotBlank() && article.summary != article.title) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = article.summary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    ArticleMetaFooter(article = article, onToggleFavorite = onToggleFavorite)
+}
+
+@Composable
 fun FeedNetworkImage(
     imageUrl: String,
     contentDescription: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    targetWidth: Int = 720,
+    onAllFailed: (() -> Unit)? = null
 ) {
+    val candidates = remember(imageUrl, targetWidth) {
+        ImageUrlFallbackResolver.buildCandidates(imageUrl, targetWidth)
+    }
+    if (candidates.isEmpty()) {
+        LaunchedEffect(imageUrl) { onAllFailed?.invoke() }
+        return
+    }
+    var attemptIndex by remember(imageUrl) { mutableIntStateOf(0) }
+    val activeUrl = candidates[attemptIndex.coerceIn(0, candidates.lastIndex)]
+
     SubcomposeAsyncImage(
-        model = imageUrl,
+        model = activeUrl,
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
         modifier = modifier,
+        onError = {
+            if (attemptIndex < candidates.lastIndex) {
+                attemptIndex += 1
+            } else {
+                onAllFailed?.invoke()
+            }
+        },
         loading = {
             ShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadiusDp = 0)
         },
         error = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            )
+            if (attemptIndex < candidates.lastIndex) {
+                ShimmerBox(modifier = Modifier.fillMaxSize(), cornerRadiusDp = 0)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
+            }
         }
     )
 }

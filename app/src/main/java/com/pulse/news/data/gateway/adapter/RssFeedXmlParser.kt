@@ -118,12 +118,28 @@ internal object RssFeedXmlParser {
                             tag.equals("media:content", ignoreCase = true) ||
                                 tag.equals("media:thumbnail", ignoreCase = true) -> {
                                 val url = parser.getAttributeValue(null, "url")
-                                if (!url.isNullOrBlank()) mediaUrls.add(upgradeImageQuality(url))
+                                val medium = parser.getAttributeValue(null, "medium")
+                                val type = parser.getAttributeValue(null, "type")
+                                if (!url.isNullOrBlank()) {
+                                    val isVideo = medium.equals("video", ignoreCase = true) ||
+                                        type?.startsWith("video/", ignoreCase = true) == true
+                                    if (isVideo) {
+                                        if (enclosureUrl.isNullOrBlank()) {
+                                            enclosureUrl = url
+                                            enclosureType = type ?: "video/mp4"
+                                        }
+                                    } else if (isLikelyImageResource(url, type, medium)) {
+                                        mediaUrls.add(upgradeImageQuality(url))
+                                    }
+                                }
                             }
                             tag.equals("enclosure", ignoreCase = true) -> {
                                 val url = parser.getAttributeValue(null, "url")
                                 val type = parser.getAttributeValue(null, "type")
-                                if (!url.isNullOrBlank() && type?.startsWith("image/", ignoreCase = true) == true) {
+                                if (!url.isNullOrBlank() &&
+                                    type?.startsWith("image/", ignoreCase = true) == true &&
+                                    isLikelyImageResource(url, type, null)
+                                ) {
                                     mediaUrls.add(upgradeImageQuality(url))
                                 } else {
                                     enclosureUrl = url
@@ -174,15 +190,42 @@ internal object RssFeedXmlParser {
         return items
     }
 
+    fun isLikelyImageResource(
+        rawUrl: String,
+        mimeType: String? = null,
+        medium: String? = null
+    ): Boolean {
+        if (medium.equals("video", ignoreCase = true) || medium.equals("audio", ignoreCase = true)) {
+            return false
+        }
+        if (mimeType?.startsWith("video/", ignoreCase = true) == true ||
+            mimeType?.startsWith("audio/", ignoreCase = true) == true
+        ) {
+            return false
+        }
+        val clean = rawUrl.trim().replace("&amp;", "&")
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            return false
+        }
+        val pathLower = clean.substringBefore('?').substringBefore('#').lowercase()
+        val nonImageExtensions = listOf(".mp4", ".m3u8", ".webm", ".mov", ".mp3", ".wav", ".ogg", ".svg", ".ico", ".pdf", ".xml")
+        return nonImageExtensions.none { pathLower.endsWith(it) }
+    }
+
     fun upgradeImageQuality(rawUrl: String): String {
-        val url = rawUrl.trim()
-        return if (url.contains("ichef.bbci.co.uk", ignoreCase = true)) {
-            url.replace("/standard/240/", "/standard/800/")
+        var url = rawUrl.trim().replace("&amp;", "&")
+        if (url.contains("ichef.bbci.co.uk", ignoreCase = true)) {
+            url = url.replace("/standard/240/", "/standard/800/")
                 .replace("/ws/240/", "/ws/800/")
                 .replace("/news/240/", "/news/800/")
-        } else {
-            url
         }
+        if (url.contains("/wp-content/uploads/", ignoreCase = true) &&
+            !url.contains("w=", ignoreCase = true) &&
+            !url.contains("width=", ignoreCase = true)
+        ) {
+            url = if (url.contains('?')) "$url&w=720" else "$url?w=720"
+        }
+        return url
     }
 
     fun extractImagesFromHtmlFragment(html: String): List<String> {

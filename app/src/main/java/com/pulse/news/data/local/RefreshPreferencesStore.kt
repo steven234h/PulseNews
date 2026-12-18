@@ -41,7 +41,11 @@ class RefreshPreferencesStore(private val context: Context) {
         OptionalApiKeys(
             newsApiKey = prefs[KEY_NEWSAPI_KEY].orEmpty(),
             gNewsToken = prefs[KEY_GNEWS_TOKEN].orEmpty(),
-            tavilyApiKey = prefs[KEY_TAVILY_KEY].orEmpty()
+            tavilyApiKey = prefs[KEY_TAVILY_KEY].orEmpty(),
+            llmApiBaseUrl = prefs[KEY_LLM_BASE_URL].orEmpty().ifBlank { "https://api.siliconflow.cn/v1" },
+            llmApiKey = prefs[KEY_LLM_API_KEY].orEmpty(),
+            llmModelName = prefs[KEY_LLM_MODEL_NAME].orEmpty().ifBlank { "Qwen/Qwen2.5-7B-Instruct" },
+            deepLApiKey = prefs[KEY_DEEPL_API_KEY].orEmpty()
         )
     }
 
@@ -103,6 +107,10 @@ class RefreshPreferencesStore(private val context: Context) {
             prefs[KEY_NEWSAPI_KEY] = keys.newsApiKey.trim()
             prefs[KEY_GNEWS_TOKEN] = keys.gNewsToken.trim()
             prefs[KEY_TAVILY_KEY] = keys.tavilyApiKey.trim()
+            prefs[KEY_LLM_BASE_URL] = keys.llmApiBaseUrl.trim().ifBlank { "https://api.siliconflow.cn/v1" }
+            prefs[KEY_LLM_API_KEY] = keys.llmApiKey.trim()
+            prefs[KEY_LLM_MODEL_NAME] = keys.llmModelName.trim().ifBlank { "Qwen/Qwen2.5-7B-Instruct" }
+            prefs[KEY_DEEPL_API_KEY] = keys.deepLApiKey.trim()
         }
     }
 
@@ -113,6 +121,10 @@ class RefreshPreferencesStore(private val context: Context) {
         val KEY_NEWSAPI_KEY = stringPreferencesKey("optional_newsapi_key")
         val KEY_GNEWS_TOKEN = stringPreferencesKey("optional_gnews_token")
         val KEY_TAVILY_KEY = stringPreferencesKey("optional_tavily_key")
+        val KEY_LLM_BASE_URL = stringPreferencesKey("optional_llm_base_url")
+        val KEY_LLM_API_KEY = stringPreferencesKey("optional_llm_api_key")
+        val KEY_LLM_MODEL_NAME = stringPreferencesKey("optional_llm_model_name")
+        val KEY_DEEPL_API_KEY = stringPreferencesKey("optional_deepl_api_key")
         val KEY_SHOWN_HOT_IDS = stringPreferencesKey("shown_hot_article_ids_json")
     }
 }

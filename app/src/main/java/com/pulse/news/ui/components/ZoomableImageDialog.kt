@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +66,12 @@ fun ZoomableImageDialog(
                 var scale by remember { mutableFloatStateOf(1f) }
                 var offset by remember { mutableStateOf(Offset.Zero) }
 
+                val candidates = remember(imageUrls[page]) {
+                    ImageUrlFallbackResolver.buildCandidates(imageUrls[page], targetWidth = 1280)
+                }
+                var attemptIndex by remember(imageUrls[page]) { mutableIntStateOf(0) }
+                val activeModel = candidates.getOrElse(attemptIndex) { imageUrls[page] }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -95,9 +102,14 @@ fun ZoomableImageDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
-                        model = imageUrls[page],
+                        model = activeModel,
                         contentDescription = "高清大图预览",
                         contentScale = ContentScale.Fit,
+                        onError = {
+                            if (attemptIndex < candidates.lastIndex) {
+                                attemptIndex += 1
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {

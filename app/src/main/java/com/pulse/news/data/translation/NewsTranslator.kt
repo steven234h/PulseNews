@@ -12,6 +12,7 @@ interface NewsTranslator {
     suspend fun translateBatchToChinese(texts: List<String>): List<String>
     suspend fun translateChineseKeywordToEnglish(keyword: String): String?
     suspend fun translateArticlesToChinese(articles: List<NewsArticle>): List<NewsArticle>
+    fun clearCache() {}
 
     object NoOp : NewsTranslator {
         override fun isMostlyEnglish(text: String): Boolean = false

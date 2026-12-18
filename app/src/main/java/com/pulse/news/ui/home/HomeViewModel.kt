@@ -208,6 +208,7 @@ class HomeViewModel(
     fun saveOptionalApiKeys(keys: OptionalApiKeys) {
         viewModelScope.launch {
             preferencesStore.saveOptionalApiKeys(keys)
+            container.newsTranslator.clearCache()
         }
     }
 

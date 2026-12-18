@@ -39,13 +39,15 @@ Pure-frontend, serverless native Android news application (`com.pulse.news`). Al
      - `suspend fun translateBatchToChinese(texts: List<String>): List<String>`
      - `suspend fun translateChineseKeywordToEnglish(keyword: String): String?`
      - `suspend fun translateArticlesToChinese(articles: List<NewsArticle>): List<NewsArticle>`
-   - **Adapters & UI Bridge**: `MultiEngineNewsTranslator` (3-tier keyless failover: Google Batch JSON + 700ms hedged Microsoft Bing/Edge Web LLM + Youdao/MyMemory fallback) and `WebPageTranslationBridge` (`@JavascriptInterface` in-WebView DOM translation supporting `中文译读`, `双语对照`, and `英文原版`).
-2. **`MediaMetadataExtractor`** (`com.pulse.news.data.media`)
+   - **Adapters & UI Bridge**: `MultiEngineNewsTranslator` (Tier-0 optional OpenAI-compatible AI LLM presets for SiliconFlow `Qwen/Qwen2.5-7B-Instruct`, `DeepSeek-V3`, and Alibaba DashScope `qwen-turbo` + optional DeepL Free/Pro API, layered over 3-tier keyless failover: Google Batch JSON + 700ms hedged Microsoft Bing/Edge Web LLM + Youdao/MyMemory fallback, with AI/tech terminology post-polish) and `WebPageTranslationBridge` (`@JavascriptInterface` in-WebView DOM translation supporting `中文译读`, `双语对照`, and `英文原版`).
+
+2. **`MediaMetadataExtractor` & Image Delivery** (`com.pulse.news.data.media`, `com.pulse.news.ui.components`)
    - **Interface**:
      - `suspend fun enrichArticles(articles: List<NewsArticle>, maxConcurrency: Int = 6): List<NewsArticle>`
      - `fun extractFromHtml(articleUrl: String, html: String, existingMedia: NewsMedia = NewsMedia.TextOnly): NewsMedia`
    - **Invariants**:
-     - Extracts `og:video:secure_url`, `og:video`, `twitter:player:stream`, `<video src>`, direct `.mp4`/`.m3u8` URLs, `og:image`, `twitter:image`, and article body `<img>` tags (`data-original`, `data-src`, `src`) while filtering icons/logos/trackers.
+     - Extracts `og:video:secure_url`, `og:video`, `twitter:player:stream`, `<video src>`, direct `.mp4`/`.m3u8` URLs, `og:image`, `twitter:image`, and article body `<img>` tags (`data-original`, `data-src`, `src`) while filtering icons/logos/trackers and non-image `<media:content>` RSS assets; optimizes WordPress uploads (`?w=720`).
+     - `PulseNewsApplication` configures Coil 3 with 25% `MemoryCache` + 120MB `DiskCache`, backed by `ImageUrlFallbackResolver` (`wsrv.nl` global WebP edge proxy fallback) and graceful `TextOnly` collapse for dead URLs.
 
 3. **`DomainClassifier`** (`com.pulse.news.domain.classifier`)
    - **Interface**:

@@ -9,6 +9,7 @@ import com.pulse.news.data.media.MediaMetadataExtractor
 import com.pulse.news.domain.classifier.KeywordWeightedDomainClassifier
 import com.pulse.news.domain.model.NewsArticle
 import com.pulse.news.domain.model.NewsMedia
+import com.pulse.news.ui.components.ImageUrlFallbackResolver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -454,5 +455,39 @@ class NewsAggregationGatewayTest {
         assertEquals(1, fetchCallCount)
         val page2Ids = page2.articles.map { it.id }.toSet()
         assertTrue("Bottom load-more page must have zero overlap with initial 20", initialIds.intersect(page2Ids).isEmpty())
+    }
+
+    @Test
+    fun `rss parser filters non-image media tags, resizes wp-content uploads, and image resolver builds wsrv fallbacks`() {
+        val rssXml = """
+            <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+              <channel>
+                <item>
+                  <title>TechCrunch AI Update</title>
+                  <link>https://techcrunch.com/2026/12/18/ai-update/</link>
+                  <pubDate>Fri, 18 Dec 2026 01:00:00 GMT</pubDate>
+                  <media:content url="https://techcrunch.com/wp-content/uploads/2026/12/hero.jpg" medium="image" />
+                  <media:content url="https://cdn.example.com/clip.mp4" medium="video" type="video/mp4" />
+                  <description>Summary text.</description>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val items = RssFeedXmlParser.parseRssItems(rssXml)
+        assertEquals(1, items.size)
+        val entry = items.first()
+        assertEquals(listOf("https://techcrunch.com/wp-content/uploads/2026/12/hero.jpg?w=720"), entry.mediaUrls)
+        assertEquals("https://cdn.example.com/clip.mp4", entry.enclosureUrl)
+
+        val directFirst = ImageUrlFallbackResolver.buildCandidates("https://example.com/cover.jpg")
+        assertEquals(2, directFirst.size)
+        assertEquals("https://example.com/cover.jpg", directFirst[0])
+        assertTrue(directFirst[1].startsWith("https://wsrv.nl/?url="))
+
+        val proxyFirst = ImageUrlFallbackResolver.buildCandidates("https://static01.nyt.com/images/hero.jpg")
+        assertEquals(2, proxyFirst.size)
+        assertTrue(proxyFirst[0].startsWith("https://wsrv.nl/?url="))
+        assertEquals("https://static01.nyt.com/images/hero.jpg", proxyFirst[1])
     }
 }

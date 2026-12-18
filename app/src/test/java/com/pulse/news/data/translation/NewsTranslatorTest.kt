@@ -3,6 +3,8 @@ package com.pulse.news.data.translation
 import com.pulse.news.domain.model.NewsArticle
 import com.pulse.news.domain.model.NewsDomain
 import com.pulse.news.domain.model.NewsMedia
+import com.pulse.news.domain.model.OptionalApiKeys
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -225,6 +227,74 @@ class NewsTranslatorTest {
             val enKeyword = translator.translateChineseKeywordToEnglish("人工智能芯片")
             assertEquals("Artificial intelligence chip", enKeyword)
             assertEquals(2, googleHits.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `multi-engine uses configured OpenAI-compatible LLM first and cleans AI terminology on zero-key engines`() = runBlocking {
+        val server = MockWebServer()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/v1/chat/completions") -> {
+                        val contentJson = "```json\n[\"OpenAI 发布全新智能体开发套件\", \"Hugging Face 开源最新微调工具链\"]\n```"
+                        val escaped = kotlinx.serialization.json.JsonPrimitive(contentJson).toString()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setBody("""{"choices":[{"message":{"role":"assistant","content":$escaped}}]}""")
+                    }
+
+                    path.startsWith("/translate_a/t") -> {
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setBody("""["拥抱脸发布全新人工智能代理商框架"]""")
+                    }
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        try {
+            val llmTranslator = MultiEngineNewsTranslator(
+                okHttpClient = client,
+                googleGtxUrl = "http://127.0.0.1:${server.port}/translate_a/t",
+                googleMirrorUrl = "http://127.0.0.1:${server.port}/mirror_a/t",
+                bingTranslatorPageUrl = "http://127.0.0.1:${server.port}/translator",
+                youdaoUrl = "http://127.0.0.1:${server.port}/youdao",
+                myMemoryUrl = "http://127.0.0.1:${server.port}/mymemory",
+                optionalApiKeysFlow = flowOf(
+                    OptionalApiKeys(
+                        llmApiBaseUrl = "http://127.0.0.1:${server.port}/v1",
+                        llmApiKey = "sk-test-llm-key",
+                        llmModelName = "Qwen/Qwen2.5-7B-Instruct"
+                    )
+                )
+            )
+            val llmOut = llmTranslator.translateBatchToChinese(
+                listOf("OpenAI releases new Agent SDK", "Hugging Face open-sources fine-tuning toolkit")
+            )
+            assertEquals(
+                listOf("OpenAI 发布全新智能体开发套件", "Hugging Face 开源最新微调工具链"),
+                llmOut
+            )
+
+            // Zero-key translator polishes machine mistranslations like "拥抱脸" / "代理商"
+            val zeroKeyTranslator = MultiEngineNewsTranslator(
+                okHttpClient = client,
+                googleGtxUrl = "http://127.0.0.1:${server.port}/translate_a/t",
+                googleMirrorUrl = "http://127.0.0.1:${server.port}/mirror_a/t",
+                bingTranslatorPageUrl = "http://127.0.0.1:${server.port}/translator",
+                youdaoUrl = "http://127.0.0.1:${server.port}/youdao",
+                myMemoryUrl = "http://127.0.0.1:${server.port}/mymemory"
+            )
+            val polished = zeroKeyTranslator.translateToChinese("Hugging Face releases new AI agent framework")
+            assertEquals("Hugging Face发布全新人工智能智能体框架", polished)
         } finally {
             server.shutdown()
         }

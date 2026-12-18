@@ -3,11 +3,14 @@ package com.pulse.news.data.translation
 import com.pulse.news.data.network.await
 import com.pulse.news.data.network.fetchUtf8WithTimeout
 import com.pulse.news.domain.model.NewsArticle
+import com.pulse.news.domain.model.OptionalApiKeys
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
@@ -18,6 +21,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -25,8 +29,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -43,11 +49,52 @@ internal data class BingTranslationText(
     val text: String? = null
 )
 
+@Serializable
+internal data class OpenAiChatRequest(
+    val model: String,
+    val temperature: Double = 0.2,
+    val messages: List<OpenAiChatMessage>
+)
+
+@Serializable
+internal data class OpenAiChatMessage(
+    val role: String,
+    val content: String
+)
+
+@Serializable
+internal data class OpenAiChatResponse(
+    val choices: List<OpenAiChatChoice> = emptyList()
+)
+
+@Serializable
+internal data class OpenAiChatChoice(
+    val message: OpenAiChatMessage? = null
+)
+
+@Serializable
+internal data class DeepLTranslateRequest(
+    val text: List<String>,
+    val target_lang: String
+)
+
+@Serializable
+internal data class DeepLTranslateResponse(
+    val translations: List<DeepLTranslationEntry> = emptyList()
+)
+
+@Serializable
+internal data class DeepLTranslationEntry(
+    val text: String = ""
+)
+
 /**
- * Scheme A keyless 3-tier news translator:
- * 1) Google Translate GTX / Chrome JSON batch API (90s circuit breaker on unreachable/429)
- * 2) Microsoft Bing/Edge Web LLM translator (`cn.bing.com` / `/ttranslatev3`) with 8-min session cache
- * 3) Youdao Mobile batch/single + MyMemory REST fallback
+ * Multi-tier news translator:
+ * 0a) Optional OpenAI-compatible AI LLM editorial translator (SiliconFlow / DeepSeek / Qwen / custom)
+ * 0b) Optional DeepL API Free/Pro translator
+ * 1) Keyless Google Translate GTX / Chrome JSON batch API (5-min circuit breaker on unreachable/429)
+ * 2) Keyless 700ms-hedged Microsoft Bing/Edge Web LLM translator (`cn.bing.com` / `/ttranslatev3`)
+ * 3) Youdao Mobile + MyMemory fallback, with AI/Tech terminology post-cleanup for zero-key results
  */
 class MultiEngineNewsTranslator(
     private val okHttpClient: OkHttpClient,
@@ -56,6 +103,9 @@ class MultiEngineNewsTranslator(
     private val bingTranslatorPageUrl: String = "https://cn.bing.com/translator",
     private val youdaoUrl: String = "https://m.youdao.com/translate",
     private val myMemoryUrl: String = "https://api.mymemory.translated.net/get",
+    private val optionalApiKeysFlow: Flow<OptionalApiKeys>? = null,
+    private val deepLFreeUrl: String = "https://api-free.deepl.com/v2/translate",
+    private val deepLProUrl: String = "https://api.deepl.com/v2/translate",
     private val clockMillis: () -> Long = System::currentTimeMillis
 ) : NewsTranslator {
 
@@ -81,6 +131,11 @@ class MultiEngineNewsTranslator(
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+    }
+
+    override fun clearCache() {
+        enToZhCache.clear()
+        zhToEnCache.clear()
     }
 
     override fun isMostlyEnglish(text: String): Boolean {
@@ -221,17 +276,27 @@ class MultiEngineNewsTranslator(
     private suspend fun translateChunkWithFailover(chunk: List<String>) {
         if (chunk.isEmpty()) return
 
+        val keys = currentTranslatorKeys()
+        if (keys != null && keys.llmApiKey.isNotBlank()) {
+            val llmMapped = translateViaOpenAiCompatibleLlm(chunk, keys)
+            if (recordBatchTranslations(chunk, llmMapped, applyTerminologyPolish = false)) return
+        }
+        if (keys != null && keys.deepLApiKey.isNotBlank()) {
+            val deepLMapped = translateViaDeepLBatch(chunk, keys.deepLApiKey)
+            if (recordBatchTranslations(chunk, deepLMapped, applyTerminologyPolish = false)) return
+        }
+
         if (clockMillis() >= googleCooldownUntil.get()) {
             val hedgedWinner = raceGoogleWithHedgedBing(chunk)
-            if (recordBatchTranslations(chunk, hedgedWinner)) return
+            if (recordBatchTranslations(chunk, hedgedWinner, applyTerminologyPolish = true)) return
         } else {
             val bingMapped = translateViaBingBatch(chunk, fromLang = "auto-detect", toLang = "zh-Hans")
-            if (recordBatchTranslations(chunk, bingMapped)) return
+            if (recordBatchTranslations(chunk, bingMapped, applyTerminologyPolish = true)) return
         }
 
         // Tier 3a: Youdao batch lines
         val youdaoMapped = translateChunkViaYoudao(chunk)
-        if (recordBatchTranslations(chunk, youdaoMapped)) return
+        if (recordBatchTranslations(chunk, youdaoMapped, applyTerminologyPolish = true)) return
 
         // Tier 3b: Per-item Youdao -> MyMemory fallback
         supervisorScope {
@@ -239,7 +304,7 @@ class MultiEngineNewsTranslator(
                 async {
                     val translated = translateSingleTier3WithFallback(item)
                     if (!translated.isNullOrBlank() && translated != item) {
-                        enToZhCache[item] = translated
+                        enToZhCache[item] = polishZeroKeyAiTerms(item, translated)
                     }
                 }
             }.awaitAll()
@@ -284,17 +349,127 @@ class MultiEngineNewsTranslator(
         winner
     }
 
-    private fun recordBatchTranslations(sources: List<String>, targets: List<String>?): Boolean {
+    private fun recordBatchTranslations(
+        sources: List<String>,
+        targets: List<String>?,
+        applyTerminologyPolish: Boolean = true
+    ): Boolean {
         if (targets == null || targets.size != sources.size) return false
         var anyTranslated = false
         sources.forEachIndexed { idx, source ->
-            val target = targets[idx].trim()
-            if (target.isNotBlank() && target != source) {
-                enToZhCache[source] = target
+            val rawTarget = targets[idx].trim()
+            val finalTarget = if (applyTerminologyPolish) {
+                polishZeroKeyAiTerms(source, rawTarget)
+            } else {
+                rawTarget
+            }
+            if (finalTarget.isNotBlank() && finalTarget != source) {
+                enToZhCache[source] = finalTarget
                 anyTranslated = true
             }
         }
         return anyTranslated || targets.all { it.isNotBlank() }
+    }
+
+    private suspend fun currentTranslatorKeys(): OptionalApiKeys? {
+        val flow = optionalApiKeysFlow ?: return null
+        val keys = runCatching { flow.first() }.getOrNull() ?: return null
+        return keys.takeIf { it.hasCustomTranslatorKey }
+    }
+
+    private suspend fun translateViaOpenAiCompatibleLlm(
+        chunk: List<String>,
+        keys: OptionalApiKeys
+    ): List<String>? = requestSemaphore.withPermit {
+        val apiKey = keys.llmApiKey.trim()
+        if (apiKey.isEmpty()) return@withPermit null
+        val baseUrl = keys.llmApiBaseUrl.trim().ifBlank { "https://api.siliconflow.cn/v1" }.trimEnd('/')
+        val modelName = keys.llmModelName.trim().ifBlank { "Qwen/Qwen2.5-7B-Instruct" }
+        val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+
+        val payload = json.encodeToString(
+            OpenAiChatRequest(
+                model = modelName,
+                temperature = 0.2,
+                messages = listOf(
+                    OpenAiChatMessage(role = "system", content = EDITORIAL_LLM_PROMPT),
+                    OpenAiChatMessage(role = "user", content = json.encodeToString(chunk))
+                )
+            )
+        )
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .build()
+
+        val rawResponse = okHttpClient.fetchUtf8WithTimeout(request, timeoutMs = 10_000L)
+            ?: return@withPermit null
+        val parsed = runCatching { json.decodeFromString<OpenAiChatResponse>(rawResponse) }.getOrNull()
+            ?: return@withPermit null
+        val content = parsed.choices.firstOrNull()?.message?.content ?: return@withPermit null
+        parseLlmJsonArray(content, expectedSize = chunk.size)
+    }
+
+    private fun parseLlmJsonArray(rawContent: String, expectedSize: Int): List<String>? {
+        var trimmed = rawContent.trim()
+        if (trimmed.startsWith("```")) {
+            trimmed = trimmed
+                .removePrefix("```json")
+                .removePrefix("```JSON")
+                .removePrefix("```")
+                .substringBeforeLast("```")
+                .trim()
+        }
+        val startIdx = trimmed.indexOf('[')
+        val endIdx = trimmed.lastIndexOf(']')
+        if (startIdx >= 0 && endIdx > startIdx) {
+            trimmed = trimmed.substring(startIdx, endIdx + 1)
+        }
+        val decoded = runCatching { json.decodeFromString<List<String>>(trimmed) }.getOrNull() ?: return null
+        return if (decoded.size == expectedSize && decoded.all { it.isNotBlank() }) decoded else null
+    }
+
+    private suspend fun translateViaDeepLBatch(
+        chunk: List<String>,
+        rawApiKey: String
+    ): List<String>? = requestSemaphore.withPermit {
+        val key = rawApiKey.trim()
+        if (key.isEmpty()) return@withPermit null
+        val endpoint = if (key.endsWith(":fx", ignoreCase = true)) deepLFreeUrl else deepLProUrl
+        val payload = json.encodeToString(DeepLTranslateRequest(text = chunk, target_lang = "ZH-HANS"))
+        val request = Request.Builder()
+            .url(endpoint)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "DeepL-Auth-Key $key")
+            .header("Content-Type", "application/json")
+            .build()
+
+        val rawResponse = okHttpClient.fetchUtf8WithTimeout(request, timeoutMs = 6_000L)
+            ?: return@withPermit null
+        val parsed = runCatching { json.decodeFromString<DeepLTranslateResponse>(rawResponse) }.getOrNull()
+            ?: return@withPermit null
+        val mapped = parsed.translations.map { it.text.trim() }
+        if (mapped.size == chunk.size && mapped.all { it.isNotBlank() }) mapped else null
+    }
+
+    private fun polishZeroKeyAiTerms(source: String, translated: String): String {
+        var out = translated
+            .replace("拥抱脸", "Hugging Face")
+            .replace("拥抱面孔", "Hugging Face")
+            .replace("抱脸", "Hugging Face")
+        if (source.contains("Computer Use", ignoreCase = true) || source.contains("computer-use", ignoreCase = true)) {
+            out = out.replace("计算机使用", "Computer Use")
+        }
+        if (source.contains("agent", ignoreCase = true) && !source.contains("agency", ignoreCase = true)) {
+            out = out.replace("代理商", "智能体").replace("特工", "智能体")
+        }
+        if (source.contains("transformer", ignoreCase = true)) {
+            out = out.replace("变形金刚", "Transformer")
+        }
+        return out
     }
 
     private suspend fun translatePreservingLongParagraph(paragraph: String): String? {
@@ -676,6 +851,12 @@ class MultiEngineNewsTranslator(
         const val SEGMENT_MAX_CHARS = 1600
         const val GOOGLE_COOLDOWN_MS = 300_000L
         const val HEDGE_DELAY_MS = 700L
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        const val EDITORIAL_LLM_PROMPT =
+            "你是一名资深国际科技与财经媒体中文主编。请将用户输入的 JSON 英文字符串数组逐条编译为自然、地道、信达雅、无机翻腔的简体中文资讯文本。" +
+                "严格保留 OpenAI、Claude、DeepMind、Hugging Face、GitHub、Llama、Transformer、MCP、Rust 等专有名词；" +
+                "Agent 译为智能体，Fine-tuning 译为微调，Open-source 译为开源。" +
+                "必须严格输出与输入数组长度完全一致的纯 JSON 字符串数组（例如 [\"译文1\", \"译文2\"]），不要输出 Markdown 代码块或任何额外解释。"
         const val BING_SESSION_TTL_MS = 480_000L
         const val BING_BATCH_SEPARATOR = "===991==="
 

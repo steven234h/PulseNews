@@ -41,7 +41,10 @@ class AppContainer(context: Context) {
 
     val domainClassifier: DomainClassifier = KeywordWeightedDomainClassifier()
     val mediaMetadataExtractor: MediaMetadataExtractor = JsoupMediaMetadataExtractor(apiOkHttpClient)
-    val newsTranslator: NewsTranslator = MultiEngineNewsTranslator(apiOkHttpClient)
+    val newsTranslator: NewsTranslator = MultiEngineNewsTranslator(
+        okHttpClient = apiOkHttpClient,
+        optionalApiKeysFlow = preferencesStore.optionalApiKeys
+    )
 
     val newsAggregationGateway: NewsAggregationGateway = MultiSourceNewsAggregationGateway(
         adapters = listOf(
